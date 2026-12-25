@@ -51,6 +51,10 @@ pub struct Config {
     pub api_url: String,
     pub api_model: Option<String>,
     pub google_speech_key: Option<String>,
+    #[allow(dead_code)]
+    pub rvc_model_path: Option<String>,
+    #[allow(dead_code)]
+    pub rvc_index_path: Option<String>,
 }
 
 impl Config {
@@ -83,6 +87,8 @@ impl Config {
             .or_else(|| provider.default_model().map(str::to_owned));
 
         let google_speech_key = env_opt("GOOGLE_SPEECH_KEY");
+        let rvc_model_path = env_opt("RVC_MODEL_PATH");
+        let rvc_index_path = env_opt("RVC_INDEX_PATH");
 
         Ok(Self {
             provider,
@@ -90,6 +96,8 @@ impl Config {
             api_url,
             api_model,
             google_speech_key,
+            rvc_model_path,
+            rvc_index_path,
         })
     }
 }

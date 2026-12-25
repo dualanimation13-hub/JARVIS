@@ -83,7 +83,14 @@ fn try_piper(text: &str) -> bool {
         let Ok(mut child) = Command::new(bin)
             .args(["--model"])
             .arg(&model_path)
-            .args(["--output_file", &tmp_str])
+            .args([
+                "--length_scale",
+                "0.94",
+                "--sentence_silence",
+                "0.22",
+                "--output_file",
+                &tmp_str,
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -104,7 +111,7 @@ fn try_piper(text: &str) -> bool {
         return false;
     }
 
-    let played = play_audio_file(&tmp_str);
+    let played = play_audio_file_styled(&tmp_str);
     let _ = std::fs::remove_file(&tmp_path);
     played
 }
@@ -181,7 +188,7 @@ fn try_edge_tts(text: &str) -> bool {
         return false;
     }
 
-    let played = play_audio_file(&tmp_str);
+    let played = play_audio_file_styled(&tmp_str);
     let _ = std::fs::remove_file(&tmp_path);
     played
 }
@@ -195,6 +202,32 @@ fn temp_audio_path(ext: &str) -> PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn play_audio_file_styled(path: &str) -> bool {
+    const FILTER: &str = "highpass=f=110,lowpass=f=7200,acompressor=threshold=-18dB:ratio=2.5:attack=10:release=120,aecho=0.8:0.4:18:0.10";
+    let styled_players: &[(&str, &[&str])] = &[
+        ("mpv", &["--no-video", "--really-quiet", "--af", FILTER, path]),
+        (
+            "ffplay",
+            &["-nodisp", "-autoexit", "-loglevel", "quiet", "-af", FILTER, path],
+        ),
+    ];
+
+    for (player, args) in styled_players {
+        if let Ok(status) = Command::new(player)
+            .args(*args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            && status.success()
+        {
+            return true;
+        }
+    }
+
+    play_audio_file(path)
 }
 
 #[cfg(target_os = "linux")]
