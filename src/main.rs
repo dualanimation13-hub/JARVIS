@@ -3,7 +3,9 @@ mod audio;
 mod commands;
 mod config;
 mod llm;
+mod settings;
 mod sites;
+mod tts;
 mod voice;
 
 use std::io::{self, BufRead, Write};
@@ -13,9 +15,13 @@ async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
 
     let voice_mode = parse_voice_mode();
+    let app_settings = settings::Settings::load();
 
     let cfg = match config::Config::from_env() {
-        Ok(cfg) => Some(cfg),
+        Ok(cfg) => {
+            println!("LLM провайдер: {} ({})", cfg.provider.as_str(), cfg.api_url);
+            Some(cfg)
+        }
         Err(err) => {
             eprintln!(
                 "Предупреждение: конфигурация LLM не загружена ({err}). Доступны только локальные команды."
@@ -24,12 +30,13 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let mut conversation = llm::Conversation::new(app_settings.history_limit);
     audio::play(audio::SoundEvent::Start);
 
     if voice_mode {
-        run_voice_loop(cfg.as_ref()).await?;
+        run_voice_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
     } else {
-        run_text_loop(cfg.as_ref()).await?;
+        run_text_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
     }
 
     Ok(())
@@ -47,7 +54,11 @@ fn parse_voice_mode() -> bool {
     false
 }
 
-async fn run_text_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
+async fn run_text_loop(
+    cfg: Option<&config::Config>,
+    app_settings: &settings::Settings,
+    conversation: &mut llm::Conversation,
+) -> anyhow::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -61,7 +72,7 @@ async fn run_text_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
             break;
         }
 
-        if handle_input(line.trim(), cfg).await {
+        if handle_input(line.trim(), cfg, app_settings, conversation).await {
             break;
         }
     }
@@ -69,7 +80,11 @@ async fn run_text_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run_voice_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
+async fn run_voice_loop(
+    cfg: Option<&config::Config>,
+    app_settings: &settings::Settings,
+    conversation: &mut llm::Conversation,
+) -> anyhow::Result<()> {
     println!("Голосовой режим активен. Говорите (Ctrl+C для выхода)...");
 
     loop {
@@ -95,7 +110,7 @@ async fn run_voice_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
         };
 
         println!("Вы: {text}");
-        if handle_input(&text, cfg).await {
+        if handle_input(&text, cfg, app_settings, conversation).await {
             break;
         }
     }
@@ -103,7 +118,12 @@ async fn run_voice_loop(cfg: Option<&config::Config>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_input(input: &str, cfg: Option<&config::Config>) -> bool {
+async fn handle_input(
+    input: &str,
+    cfg: Option<&config::Config>,
+    app_settings: &settings::Settings,
+    conversation: &mut llm::Conversation,
+) -> bool {
     if input.is_empty() {
         return false;
     }
@@ -115,8 +135,13 @@ async fn handle_input(input: &str, cfg: Option<&config::Config>) -> bool {
             return true;
         }
     } else if let Some(cfg) = cfg {
-        match llm::ask(cfg, input).await {
-            Ok(answer) => println!("{answer}"),
+        match conversation.ask(cfg, input).await {
+            Ok(answer) => {
+                println!("{answer}");
+                if app_settings.tts_enabled {
+                    tts::speak(&answer);
+                }
+            }
             Err(err) => eprintln!("Ошибка LLM: {err}"),
         }
     } else {

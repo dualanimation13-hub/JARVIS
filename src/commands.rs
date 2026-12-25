@@ -17,86 +17,254 @@ pub fn handle_command(input: &str) -> Option<String> {
     let command = strip_wake_name(trimmed);
     let lower = command.to_lowercase();
 
-    if lower == "пока" || lower == "выход" {
+    if matches_any(
+        &lower,
+        &[
+            "пока",
+            "выход",
+            "выйди",
+            "выключись",
+            "отключайся",
+            "спокойной ночи",
+            "до свидания",
+            "заверши работу",
+        ],
+    ) {
         return Some(EXIT_MESSAGE.to_string());
     }
 
-    if lower == "открой браузер" {
+    if matches_any(
+        &lower,
+        &[
+            "открой браузер",
+            "открыть браузер",
+            "запусти браузер",
+            "включи браузер",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_open_browser());
     }
 
-    if lower == "закрой браузер" {
+    if matches_any(
+        &lower,
+        &[
+            "закрой браузер",
+            "закрыть браузер",
+            "выключи браузер",
+            "убей браузер",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_close_browser());
     }
 
-    if let Some(site_name) = strip_prefix_ci(command, "открой ") {
+    if let Some(site_name) = strip_any_prefix(
+        command,
+        &[
+            "открой ",
+            "открыть ",
+            "запусти ",
+            "запустить ",
+            "включи ",
+            "включить ",
+        ],
+    ) {
         return Some(cmd_open(site_name));
     }
 
-    if lower == "найди из буфера" || lower == "загугли буфер" {
+    if matches_any(
+        &lower,
+        &[
+            "найди из буфера",
+            "загугли буфер",
+            "поищи из буфера",
+            "поиск из буфера",
+            "найди буфер",
+            "открой из буфера",
+        ],
+    ) {
         return Some(cmd_search_clipboard());
     }
 
-    if let Some(query) = strip_prefix_ci(command, "найди ") {
+    if let Some(query) = strip_any_prefix(
+        command,
+        &[
+            "найди в гугле ",
+            "найди ",
+            "найти ",
+            "загугли ",
+            "загуглить ",
+            "поищи ",
+            "поискать ",
+            "поиск ",
+        ],
+    ) {
         return Some(cmd_search(query));
     }
 
-    if lower == "пауза" || lower == "продолжи" {
+    if matches_any(
+        &lower,
+        &[
+            "пауза",
+            "стоп",
+            "продолжи",
+            "продолжай",
+            "играй",
+            "плей",
+            "возобнови",
+            "поставь на паузу",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_media("play-pause"));
     }
 
-    if lower == "следующий трек" {
+    if matches_any(
+        &lower,
+        &[
+            "следующий трек",
+            "следующий",
+            "следующая",
+            "дальше",
+            "переключи трек",
+            "скип",
+            "пропусти трек",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_media("next"));
     }
 
-    if lower == "предыдущий трек" {
+    if matches_any(
+        &lower,
+        &[
+            "предыдущий трек",
+            "предыдущий",
+            "предыдущая",
+            "назад",
+            "прошлый трек",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_media("previous"));
     }
 
-    if let Some(args) = strip_prefix_ci(command, "таймер ") {
+    if let Some(args) = strip_any_prefix(
+        command,
+        &["поставь таймер на ", "поставь таймер ", "таймер ", "засеки "],
+    ) {
         return Some(cmd_timer(args));
     }
 
-    if lower == "погода" || lower == "какая погода" {
+    if matches_any(
+        &lower,
+        &[
+            "погода",
+            "какая погода",
+            "что с погодой",
+            "погода сегодня",
+            "какая сейчас погода",
+            "погода во владивостоке",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_weather());
     }
 
-    if lower == "тише" {
+    if matches_any(
+        &lower,
+        &[
+            "тише",
+            "потише",
+            "убавь звук",
+            "убавь громкость",
+            "сделай тише",
+            "сделай потише",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(set_volume(30));
     }
 
-    if lower == "громче" {
+    if matches_any(
+        &lower,
+        &[
+            "громче",
+            "погромче",
+            "прибавь звук",
+            "прибавь громкость",
+            "сделай громче",
+            "сделай погромче",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(set_volume(70));
     }
 
-    if let Some(vol_str) = strip_prefix_ci(command, "громкость ") {
+    if let Some(vol_str) =
+        strip_any_prefix(command, &["поставь громкость ", "громкость ", "звук "])
+    {
         return Some(cmd_volume(vol_str));
     }
 
-    if lower == "который час" || lower == "время" {
+    if matches_any(
+        &lower,
+        &[
+            "который час",
+            "время",
+            "сколько времени",
+            "сколько время",
+            "подскажи время",
+            "скажи время",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_time());
     }
 
-    if lower == "диагностика" {
+    if matches_any(
+        &lower,
+        &[
+            "диагностика",
+            "диагностику",
+            "статус",
+            "статус системы",
+            "проверь систему",
+            "как система",
+            "система",
+        ],
+    ) {
         audio::play(SoundEvent::Diag);
         return Some(cmd_diagnostics());
     }
 
-    if lower == "скриншот" {
+    if matches_any(
+        &lower,
+        &[
+            "скриншот",
+            "скрин",
+            "сделай скриншот",
+            "сделай скрин",
+            "снимок экрана",
+            "сфоткай экран",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_screenshot());
     }
 
-    if lower == "заблокируй" {
+    if matches_any(
+        &lower,
+        &[
+            "заблокируй",
+            "заблокируй экран",
+            "заблокировать",
+            "заблокировать экран",
+            "блокировка",
+            "блок",
+        ],
+    ) {
         audio::play(SoundEvent::Ok);
         return Some(cmd_lock());
     }
@@ -119,8 +287,28 @@ pub fn handle_command(input: &str) -> Option<String> {
     None
 }
 
+fn matches_any(lower: &str, variants: &[&str]) -> bool {
+    variants.contains(&lower)
+}
+
+fn strip_any_prefix<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes
+        .iter()
+        .find_map(|prefix| strip_prefix_ci(text, prefix))
+}
+
 fn is_greeting(lower: &str) -> bool {
-    const GREETINGS: &[&str] = &["привет", "здорово", "хай"];
+    const GREETINGS: &[&str] = &[
+        "привет",
+        "здорово",
+        "здарова",
+        "хай",
+        "хэллоу",
+        "салют",
+        "доброе утро",
+        "добрый день",
+        "добрый вечер",
+    ];
     GREETINGS.contains(&lower.trim_matches(|c: char| !c.is_alphanumeric()))
 }
 
@@ -136,7 +324,16 @@ fn is_insult(lower: &str) -> bool {
 }
 
 fn strip_wake_name(input: &str) -> &str {
-    const NAMES: &[&str] = &["джарвис", "жармис", "джара"];
+    const NAMES: &[&str] = &[
+        "джарвис",
+        "джарвес",
+        "джарви",
+        "жарвис",
+        "жармис",
+        "чарвис",
+        "дарвис",
+        "джара",
+    ];
     let mut current = input.trim().trim_end_matches([' ', ',', '.', '!', '?']);
 
     for name in NAMES {

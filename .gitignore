@@ -1,4 +1,5 @@
 /target
+/models
 .env
 *.wav
 !phrases/*.wav
