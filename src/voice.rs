@@ -16,8 +16,8 @@ use crate::config::Config;
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const PRE_ROLL_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
 const MIN_UTTERANCE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
-const SILENCE_TIMEOUT: Duration = Duration::from_millis(500);
-const MAX_RECORD_DURATION: Duration = Duration::from_secs(15);
+const SILENCE_TIMEOUT: Duration = Duration::from_millis(900);
+const MAX_RECORD_DURATION: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -339,4 +339,117 @@ fn extract_transcript(response_body: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Checks whether a recognized phrase is addressed to Jarvis.
+/// Returns `Some("")` if only the wake word was spoken, `Some(rest)` if a command
+/// follows (or precedes) it, and `None` if no wake word was found.
+pub fn match_wake_word(text: &str) -> Option<String> {
+    const WAKE_NAMES: &[&str] = &[
+        "джарвис",
+        "джарвес",
+        "джарви",
+        "жарвис",
+        "жармис",
+        "чарвис",
+        "дарвис",
+        "джара",
+    ];
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let lower = trimmed.to_lowercase();
+    let has_wake = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| WAKE_NAMES.contains(&word));
+
+    if !has_wake {
+        return None;
+    }
+
+    let mut current = trimmed.trim_matches([' ', ',', '.', '!', '?']);
+    for name in WAKE_NAMES {
+        if let Some(rest) = strip_prefix_ci(current, name) {
+            let r = rest.trim_start_matches([' ', ',', '.', '!', '?']);
+            if rest.len() != r.len() || r.is_empty() {
+                current = r;
+                break;
+            }
+        }
+    }
+    for name in WAKE_NAMES {
+        if let Some(rest) = strip_suffix_ci(current, name) {
+            let r = rest.trim_end_matches([' ', ',', '.', '!', '?']);
+            if rest.len() != r.len() || r.is_empty() {
+                current = r;
+                break;
+            }
+        }
+    }
+
+    Some(current.trim().to_string())
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let prefix_chars = prefix.chars().count();
+    let split_idx = text
+        .char_indices()
+        .nth(prefix_chars)
+        .map_or(text.len(), |(idx, _)| idx);
+
+    if text[..split_idx].to_lowercase() == prefix.to_lowercase() {
+        Some(&text[split_idx..])
+    } else {
+        None
+    }
+}
+
+fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let suffix_chars = suffix.chars().count();
+    let total_chars = text.chars().count();
+    if total_chars < suffix_chars {
+        return None;
+    }
+    let split_idx = text
+        .char_indices()
+        .nth(total_chars - suffix_chars)
+        .map_or(text.len(), |(idx, _)| idx);
+
+    if text[split_idx..].to_lowercase() == suffix.to_lowercase() {
+        Some(&text[..split_idx])
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_wake_word;
+
+    #[test]
+    fn ignores_phrases_without_wake_word() {
+        assert_eq!(match_wake_word("какая сегодня погода"), None);
+        assert_eq!(match_wake_word("   "), None);
+    }
+
+    #[test]
+    fn detects_standalone_wake_word() {
+        assert_eq!(match_wake_word("Джарвис"), Some(String::new()));
+        assert_eq!(match_wake_word("жармис!"), Some(String::new()));
+    }
+
+    #[test]
+    fn strips_wake_word_prefix_and_suffix() {
+        assert_eq!(
+            match_wake_word("Джарвис, открой браузер"),
+            Some("открой браузер".to_string())
+        );
+        assert_eq!(
+            match_wake_word("который час, джарвис?"),
+            Some("который час".to_string())
+        );
+    }
 }

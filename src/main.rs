@@ -140,8 +140,18 @@ async fn run_voice_loop(
             }
         };
 
+        let Some(command_text) = voice::match_wake_word(&text) else {
+            continue;
+        };
+
         println!("Вы: {text}");
-        if handle_input(&text, cfg, app_settings, conversation).await {
+        if command_text.is_empty() {
+            audio::play(audio::SoundEvent::Start);
+            println!("Слушаю!");
+            continue;
+        }
+
+        if handle_input(&command_text, cfg, app_settings, conversation).await {
             break;
         }
     }

@@ -52,7 +52,6 @@ enum WorkerEvent {
 
 enum WorkerCmd {
     Text(String),
-    ListenOnce,
 }
 
 pub fn run(
@@ -76,9 +75,21 @@ pub fn run(
         .map(|c| c.provider.as_str().to_string())
         .unwrap_or_else(|| "offline".to_string());
 
+    let always_listen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listen_flag_worker = std::sync::Arc::clone(&always_listen);
+    let listen_flag_ui = std::sync::Arc::clone(&always_listen);
+
     let rt_handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
-        worker_loop(rt_handle, cmd_rx, evt_tx, cfg, settings, conversation);
+        worker_loop(
+            rt_handle,
+            cmd_rx,
+            evt_tx,
+            cfg,
+            settings,
+            conversation,
+            listen_flag_worker,
+        );
     });
 
     let switch_to_cli = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -94,13 +105,14 @@ pub fn run(
                 evt_rx,
                 messages: vec![ChatMessage {
                     role: Role::Jarvis,
-                    text: "Системы в сети. Чем займёмся?".to_string(),
+                    text: "Системы в сети. Скажи «Джарвис, ...» — я слушаю.".to_string(),
                 }],
                 input: String::new(),
-                state: UiState::Idle,
+                state: UiState::Listening,
                 provider_label,
                 started_at: Instant::now(),
                 switch_flag,
+                listen_flag: listen_flag_ui,
             }))
         }),
     )
@@ -130,41 +142,22 @@ fn worker_loop(
     cfg: Option<Config>,
     settings: Settings,
     mut conversation: Conversation,
+    always_listen: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    while let Ok(cmd) = cmd_rx.recv() {
-        let user_text = match cmd {
-            WorkerCmd::Text(t) => t,
-            WorkerCmd::ListenOnce => {
-                let _ = evt_tx.send(WorkerEvent::State(UiState::Listening));
-                let threshold = settings.vad_threshold;
-                let wav = match voice::record_utterance(threshold) {
-                    Ok(bytes) if !bytes.is_empty() => bytes,
-                    Ok(_) => {
-                        let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
-                        continue;
+    loop {
+        let user_text = match cmd_rx.try_recv() {
+            Ok(WorkerCmd::Text(t)) => t,
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {
+                if always_listen.load(std::sync::atomic::Ordering::Relaxed) {
+                    match listen_and_recognize(&handle, &evt_tx, cfg.as_ref(), &settings) {
+                        Some(text) if !text.is_empty() => text,
+                        _ => continue,
                     }
-                    Err(err) => {
-                        let _ = evt_tx.send(WorkerEvent::Error(format!("Микрофон: {err}")));
-                        let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
-                        continue;
-                    }
-                };
-
-                let _ = evt_tx.send(WorkerEvent::State(UiState::Thinking));
-                match handle.block_on(voice::recognize(cfg.as_ref(), wav)) {
-                    Ok(Some(text)) => {
-                        let _ = evt_tx.send(WorkerEvent::UserTranscript(text.clone()));
-                        text
-                    }
-                    Ok(None) => {
-                        let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
-                        continue;
-                    }
-                    Err(err) => {
-                        let _ = evt_tx.send(WorkerEvent::Error(format!("STT: {err}")));
-                        let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
-                        continue;
-                    }
+                } else {
+                    let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    continue;
                 }
             }
         };
@@ -198,8 +191,52 @@ fn worker_loop(
             ));
         }
 
-        let _ = evt_tx.send(WorkerEvent::State(UiState::Idle));
+        let _ = evt_tx.send(WorkerEvent::State(
+            if always_listen.load(std::sync::atomic::Ordering::Relaxed) {
+                UiState::Listening
+            } else {
+                UiState::Idle
+            },
+        ));
     }
+}
+
+fn listen_and_recognize(
+    handle: &tokio::runtime::Handle,
+    evt_tx: &Sender<WorkerEvent>,
+    cfg: Option<&Config>,
+    settings: &Settings,
+) -> Option<String> {
+    let _ = evt_tx.send(WorkerEvent::State(UiState::Listening));
+    let wav = match voice::record_utterance(settings.vad_threshold) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return None,
+        Err(err) => {
+            let _ = evt_tx.send(WorkerEvent::Error(format!("Микрофон: {err}")));
+            return None;
+        }
+    };
+
+    let _ = evt_tx.send(WorkerEvent::State(UiState::Thinking));
+    let text = match handle.block_on(voice::recognize(cfg, wav)) {
+        Ok(Some(text)) => text,
+        Ok(None) => return None,
+        Err(err) => {
+            let _ = evt_tx.send(WorkerEvent::Error(format!("STT: {err}")));
+            return None;
+        }
+    };
+
+    let command = voice::match_wake_word(&text)?;
+    let _ = evt_tx.send(WorkerEvent::UserTranscript(text));
+
+    if command.is_empty() {
+        audio::play(SoundEvent::Start);
+        let _ = evt_tx.send(WorkerEvent::Reply("Слушаю!".to_string()));
+        return None;
+    }
+
+    Some(command)
 }
 
 struct JarvisApp {
@@ -211,6 +248,7 @@ struct JarvisApp {
     provider_label: String,
     started_at: Instant,
     switch_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    listen_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JarvisApp {
@@ -283,8 +321,13 @@ impl JarvisApp {
         painter.circle_stroke(center, 22.0, Stroke::new(2.5_f32, base_color));
         painter.circle_filled(center, 8.0 + pulse * 2.5, base_color);
 
-        if response.clicked() && self.state == UiState::Idle {
-            let _ = self.cmd_tx.send(WorkerCmd::ListenOnce);
+        if response.clicked() {
+            let cur = self.listen_flag.load(std::sync::atomic::Ordering::Relaxed);
+            self.listen_flag
+                .store(!cur, std::sync::atomic::Ordering::Relaxed);
+            if cur {
+                self.state = UiState::Idle;
+            }
         }
 
         ui.add_space(4.0);
@@ -370,7 +413,8 @@ impl eframe::App for JarvisApp {
                         self.send_text();
                     }
 
-                    let mic_color = if self.state == UiState::Listening {
+                    let listening_on = self.listen_flag.load(std::sync::atomic::Ordering::Relaxed);
+                    let mic_color = if listening_on {
                         LISTENING_RED
                     } else {
                         ACCENT
@@ -381,9 +425,12 @@ impl eframe::App for JarvisApp {
                             egui::Button::new(RichText::new("Голос").color(mic_color).size(12.5)),
                         )
                         .clicked()
-                        && self.state == UiState::Idle
                     {
-                        let _ = self.cmd_tx.send(WorkerCmd::ListenOnce);
+                        self.listen_flag
+                            .store(!listening_on, std::sync::atomic::Ordering::Relaxed);
+                        if listening_on {
+                            self.state = UiState::Idle;
+                        }
                     }
                 });
             });
