@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -13,7 +14,8 @@ use serde_json::Value;
 use crate::config::Config;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
-const RMS_THRESHOLD: f32 = 0.015;
+const PRE_ROLL_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
+const MIN_UTTERANCE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
 const SILENCE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_RECORD_DURATION: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -33,7 +35,9 @@ fn http_client() -> &'static Client {
 }
 
 struct RecorderState {
+    pre_roll: VecDeque<i16>,
     samples: Vec<i16>,
+    vad_threshold: f32,
     speaking: bool,
     started_at: Option<Instant>,
     last_loud_at: Option<Instant>,
@@ -41,9 +45,11 @@ struct RecorderState {
 }
 
 impl RecorderState {
-    fn new() -> Self {
+    fn new(vad_threshold: f32) -> Self {
         Self {
+            pre_roll: VecDeque::with_capacity(PRE_ROLL_SAMPLES),
             samples: Vec::new(),
+            vad_threshold,
             speaking: false,
             started_at: None,
             last_loud_at: None,
@@ -57,10 +63,11 @@ impl RecorderState {
         }
 
         let now = Instant::now();
-        if rms >= RMS_THRESHOLD {
+        if rms >= self.vad_threshold {
             if !self.speaking {
                 self.speaking = true;
                 self.started_at = Some(now);
+                self.samples.extend(self.pre_roll.drain(..));
             }
             self.last_loud_at = Some(now);
         }
@@ -78,11 +85,18 @@ impl RecorderState {
             if silence_elapsed || max_elapsed {
                 self.finished = true;
             }
+        } else {
+            for &sample in mono {
+                if self.pre_roll.len() >= PRE_ROLL_SAMPLES {
+                    self.pre_roll.pop_front();
+                }
+                self.pre_roll.push_back(sample);
+            }
         }
     }
 }
 
-pub fn record_utterance() -> Result<Vec<u8>> {
+pub fn record_utterance(vad_threshold: f32) -> Result<Vec<u8>> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -97,7 +111,7 @@ pub fn record_utterance() -> Result<Vec<u8>> {
     let sample_format = default_config.sample_format();
     let stream_config: StreamConfig = default_config.into();
 
-    let state = Arc::new(Mutex::new(RecorderState::new()));
+    let state = Arc::new(Mutex::new(RecorderState::new(vad_threshold)));
     let state_cb = Arc::clone(&state);
 
     let err_fn = |err| eprintln!("Ошибка аудиопотока: {err}");
@@ -155,6 +169,10 @@ pub fn record_utterance() -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("Не удалось заблокировать буфер аудио"))?
         .samples
         .clone();
+
+    if samples.len() < MIN_UTTERANCE_SAMPLES {
+        return Ok(Vec::new());
+    }
 
     encode_wav(&samples)
 }

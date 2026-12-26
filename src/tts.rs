@@ -33,14 +33,52 @@ fn sanitize_for_tts(text: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn speak_blocking(text: &str) {
-    if try_piper(text) {
+    let provider = std::env::var("TTS_PROVIDER")
+        .ok()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "auto".to_string());
+
+    match provider.as_str() {
+        "off" | "none" | "disabled" => return,
+        "fish" | "fish_audio" | "fish-audio" => {
+            if try_fish_audio(text) {
+                return;
+            }
+        }
+        "piper" => {
+            if try_piper(text) {
+                return;
+            }
+        }
+        "edge" | "edge-tts" | "edge_tts" => {
+            if try_edge_tts(text) {
+                return;
+            }
+        }
+        "system" | "espeak" | "espeak-ng" => {
+            try_system_tts(text);
+            return;
+        }
+        _ => {
+            if try_fish_audio(text) || try_piper(text) || try_edge_tts(text) {
+                return;
+            }
+        }
+    }
+
+    if try_system_tts(text) {
         return;
     }
 
-    if try_edge_tts(text) {
-        return;
-    }
+    WARN_ONCE.call_once(|| {
+        eprintln!(
+            "Подсказка TTS: не найден движок озвучки. Задайте FISH_AUDIO_API_KEY, установите `piper-tts` (с моделью в ./models/) или `sudo pacman -S espeak-ng`."
+        );
+    });
+}
 
+#[cfg(target_os = "linux")]
+fn try_system_tts(text: &str) -> bool {
     let attempts: &[(&str, &[&str])] = &[
         ("espeak-ng", &["-v", "ru", text]),
         ("espeak", &["-v", "ru", text]),
@@ -51,15 +89,86 @@ fn speak_blocking(text: &str) {
         if let Ok(status) = Command::new(cmd).args(*args).status()
             && status.success()
         {
-            return;
+            return true;
         }
     }
+    false
+}
 
-    WARN_ONCE.call_once(|| {
-        eprintln!(
-            "Подсказка TTS: не найден движок озвучки. Установите `piper-tts` (с моделью в ./models/) или `sudo pacman -S espeak-ng`."
-        );
+#[cfg(target_os = "linux")]
+fn try_fish_audio(text: &str) -> bool {
+    let Ok(api_key) = std::env::var("FISH_AUDIO_API_KEY") else {
+        return false;
+    };
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return false;
+    }
+
+    let voice_id = std::env::var("FISH_AUDIO_VOICE_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let model = std::env::var("FISH_AUDIO_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "s3-pro-free".to_string());
+
+    let mut body = serde_json::json!({
+        "text": text,
+        "format": "mp3",
     });
+    if let Some(ref vid) = voice_id {
+        body["reference_id"] = serde_json::json!(vid);
+    }
+
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return false;
+    };
+
+    let bytes = rt.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .ok()?;
+
+        let response = client
+            .post("https://api.fish.audio/v1/tts")
+            .bearer_auth(api_key)
+            .header("model", model)
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+
+        if !response.status().is_success() {
+            return None;
+        }
+
+        response.bytes().await.ok()
+    });
+
+    let Some(audio_bytes) = bytes else {
+        return false;
+    };
+    if audio_bytes.is_empty() {
+        return false;
+    }
+
+    let tmp_path = temp_audio_path("mp3");
+    if std::fs::write(&tmp_path, &audio_bytes).is_err() {
+        return false;
+    }
+
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let played = play_audio_file(&tmp_str);
+    let _ = std::fs::remove_file(&tmp_path);
+    played
 }
 
 #[cfg(target_os = "linux")]

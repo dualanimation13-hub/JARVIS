@@ -55,6 +55,14 @@ pub struct Config {
     pub rvc_model_path: Option<String>,
     #[allow(dead_code)]
     pub rvc_index_path: Option<String>,
+    #[allow(dead_code)]
+    pub fish_audio_api_key: Option<String>,
+    #[allow(dead_code)]
+    pub fish_audio_voice_id: Option<String>,
+    #[allow(dead_code)]
+    pub fish_audio_model: String,
+    #[allow(dead_code)]
+    pub tts_provider: String,
 }
 
 impl Config {
@@ -89,6 +97,13 @@ impl Config {
         let google_speech_key = env_opt("GOOGLE_SPEECH_KEY");
         let rvc_model_path = env_opt("RVC_MODEL_PATH");
         let rvc_index_path = env_opt("RVC_INDEX_PATH");
+        let fish_audio_api_key = env_opt("FISH_AUDIO_API_KEY");
+        let fish_audio_voice_id = env_opt("FISH_AUDIO_VOICE_ID");
+        let fish_audio_model =
+            env_opt("FISH_AUDIO_MODEL").unwrap_or_else(|| "s3-pro-free".to_string());
+        let tts_provider = env_opt("TTS_PROVIDER")
+            .map(|s| s.to_lowercase())
+            .unwrap_or_else(|| "auto".to_string());
 
         Ok(Self {
             provider,
@@ -98,6 +113,10 @@ impl Config {
             google_speech_key,
             rvc_model_path,
             rvc_index_path,
+            fish_audio_api_key,
+            fish_audio_voice_id,
+            fish_audio_model,
+            tts_provider,
         })
     }
 }

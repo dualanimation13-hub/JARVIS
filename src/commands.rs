@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use crate::apps;
 use crate::audio::{self, SoundEvent};
+use crate::settings::{CustomApp, Settings};
 use crate::sites;
+use crate::tts;
 
 pub const EXIT_MESSAGE: &str = "До свидания!";
 
-pub fn handle_command(input: &str) -> Option<String> {
+pub fn handle_command(input: &str, settings: &Settings) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
@@ -70,7 +72,7 @@ pub fn handle_command(input: &str) -> Option<String> {
             "включить ",
         ],
     ) {
-        return Some(cmd_open(site_name));
+        return Some(cmd_open(site_name, settings));
     }
 
     if matches_any(
@@ -169,7 +171,11 @@ pub fn handle_command(input: &str) -> Option<String> {
         ],
     ) {
         audio::play(SoundEvent::Ok);
-        return Some(cmd_weather());
+        let reply = cmd_weather(settings);
+        if settings.tts_enabled {
+            tts::speak(&reply);
+        }
+        return Some(reply);
     }
 
     if matches_any(
@@ -220,7 +226,11 @@ pub fn handle_command(input: &str) -> Option<String> {
         ],
     ) {
         audio::play(SoundEvent::Ok);
-        return Some(cmd_time());
+        let reply = cmd_time();
+        if settings.tts_enabled {
+            tts::speak(&reply);
+        }
+        return Some(reply);
     }
 
     if matches_any(
@@ -394,11 +404,34 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn cmd_open(site_name: &str) -> String {
+fn cmd_open(site_name: &str, settings: &Settings) -> String {
     let target = site_name.trim();
+    let normalized = target.to_lowercase();
+
+    if let Some(app) = settings
+        .custom_apps
+        .iter()
+        .find(|a| a.aliases.iter().any(|al| al.to_lowercase() == normalized))
+    {
+        return launch_custom_app(target, app);
+    }
 
     if let Some(app) = apps::find_app(target) {
         return launch_app(target, app);
+    }
+
+    if let Some(site) = settings
+        .custom_sites
+        .iter()
+        .find(|s| s.names.iter().any(|n| n.to_lowercase() == normalized))
+    {
+        return match open_url(&site.url) {
+            Ok(()) => {
+                audio::play(SoundEvent::Ok);
+                format!("Открываю {target} ({})", site.url)
+            }
+            Err(e) => format!("Не удалось открыть {target}: {e}"),
+        };
     }
 
     if let Some(url) = sites::find_url(target) {
@@ -411,6 +444,54 @@ fn cmd_open(site_name: &str) -> String {
         }
     } else {
         cmd_search(target)
+    }
+}
+
+fn launch_custom_app(target: &str, app: &CustomApp) -> String {
+    let entry = apps::AppEntry {
+        aliases: &[],
+        linux_cmd: "",
+        windows_cmd: "",
+        fallback_url: "",
+    };
+    let _ = entry;
+
+    #[cfg(target_os = "linux")]
+    let spawn_result = Command::new(&app.linux_cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(target_os = "windows")]
+    let spawn_result = Command::new(&app.windows_cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let spawn_result: Result<std::process::Child, std::io::Error> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "ОС не поддерживается",
+    ));
+
+    match spawn_result {
+        Ok(_) => {
+            audio::play(SoundEvent::Ok);
+            format!("Запускаю {target}.")
+        }
+        Err(_) if !app.fallback_url.is_empty() => match open_url(&app.fallback_url) {
+            Ok(()) => {
+                audio::play(SoundEvent::Ok);
+                format!("Приложение не найдено, открываю сайт: {}", app.fallback_url)
+            }
+            Err(e) => format!(
+                "Не удалось запустить {target} и открыть сайт ({}): {e}",
+                app.fallback_url
+            ),
+        },
+        Err(e) => format!("Не удалось запустить {target}: {e}"),
     }
 }
 
@@ -782,8 +863,9 @@ fn notify_timer_done(label: &str) {
 #[cfg(not(target_os = "linux"))]
 fn notify_timer_done(_label: &str) {}
 
-fn cmd_weather() -> String {
-    const URL: &str = "https://www.gismeteo.ru/weather-vladivostok-4877/";
+fn cmd_weather(settings: &Settings) -> String {
+    let url = settings.weather_url.as_str();
+    let city = settings.weather_city.as_str();
     const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
     let result = tokio::task::block_in_place(|| {
@@ -792,7 +874,7 @@ fn cmd_weather() -> String {
                 .timeout(Duration::from_secs(5))
                 .user_agent(USER_AGENT)
                 .build()?;
-            let response = client.get(URL).send().await?;
+            let response = client.get(url).send().await?;
             let status = response.status();
             let html = response.text().await?;
             if !status.is_success() {
@@ -803,8 +885,8 @@ fn cmd_weather() -> String {
                 .ok_or_else(|| anyhow::anyhow!("не удалось распознать структуру страницы"))?;
 
             let output = match desc {
-                Some(d) => format!("Владивосток (Gismeteo): {temp}°C, {d}"),
-                None => format!("Владивосток (Gismeteo): {temp}°C"),
+                Some(d) => format!("{city}: {temp}°C, {d}"),
+                None => format!("{city}: {temp}°C"),
             };
             Ok::<String, anyhow::Error>(output)
         })
@@ -813,7 +895,7 @@ fn cmd_weather() -> String {
     match result {
         Ok(weather) => weather,
         Err(e) => format!(
-            "Не удалось получить погоду с Gismeteo ({e}). Попробуйте открыть в браузере: {URL}"
+            "Не удалось получить погоду с Gismeteo ({e}). Попробуйте открыть в браузере: {url}"
         ),
     }
 }

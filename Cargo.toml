@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "2.0.5"
+version = "2.1.1"
 edition = "2024"
 
 [dependencies]
@@ -12,3 +12,4 @@ dotenvy = "0.15"
 anyhow = "1"
 cpal = "0.15"
 hound = "3.5"
+eframe = "0.29"

@@ -2,6 +2,7 @@ mod apps;
 mod audio;
 mod commands;
 mod config;
+mod gui;
 mod llm;
 mod settings;
 mod sites;
@@ -14,7 +15,7 @@ use std::io::{self, BufRead, Write};
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
 
-    let voice_mode = parse_voice_mode();
+    let mode = parse_mode();
     let app_settings = settings::Settings::load();
 
     let cfg = match config::Config::from_env() {
@@ -30,28 +31,49 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let mut conversation = llm::Conversation::new(app_settings.history_limit);
     audio::play(audio::SoundEvent::Start);
 
-    if voice_mode {
-        run_voice_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
-    } else {
-        run_text_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
+    match mode {
+        RunMode::Gui => {
+            let conversation = llm::Conversation::new(app_settings.history_limit);
+            let switch_to_cli = gui::run(cfg.clone(), app_settings.clone(), conversation)?;
+            if switch_to_cli {
+                let mut cli_conv = llm::Conversation::new(app_settings.history_limit);
+                run_text_loop(cfg.as_ref(), &app_settings, &mut cli_conv).await?;
+            }
+        }
+        RunMode::VoiceCli => {
+            let mut conversation = llm::Conversation::new(app_settings.history_limit);
+            run_voice_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
+        }
+        RunMode::TextCli => {
+            let mut conversation = llm::Conversation::new(app_settings.history_limit);
+            run_text_loop(cfg.as_ref(), &app_settings, &mut conversation).await?;
+        }
     }
 
     Ok(())
 }
 
-fn parse_voice_mode() -> bool {
+enum RunMode {
+    Gui,
+    TextCli,
+    VoiceCli,
+}
+
+fn parse_mode() -> RunMode {
     for arg in std::env::args().skip(1) {
         if arg == "--voice" {
-            return true;
+            return RunMode::VoiceCli;
         }
-        if arg == "--text" {
-            return false;
+        if arg == "--text" || arg == "--cli" {
+            return RunMode::TextCli;
+        }
+        if arg == "--gui" {
+            return RunMode::Gui;
         }
     }
-    false
+    RunMode::Gui
 }
 
 async fn run_text_loop(
@@ -88,7 +110,12 @@ async fn run_voice_loop(
     println!("Голосовой режим активен. Говорите (Ctrl+C для выхода)...");
 
     loop {
-        let wav_bytes = match tokio::task::spawn_blocking(voice::record_utterance).await {
+        let vad_threshold = app_settings.vad_threshold;
+        let wav_bytes = match tokio::task::spawn_blocking(move || {
+            voice::record_utterance(vad_threshold)
+        })
+        .await
+        {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(err)) => {
                 eprintln!("Ошибка записи с микрофона: {err}");
@@ -99,6 +126,10 @@ async fn run_voice_loop(
                 break;
             }
         };
+
+        if wav_bytes.is_empty() {
+            continue;
+        }
 
         let text = match voice::recognize(cfg, wav_bytes).await {
             Ok(Some(text)) => text,
@@ -128,7 +159,7 @@ async fn handle_input(
         return false;
     }
 
-    if let Some(response) = commands::handle_command(input) {
+    if let Some(response) = commands::handle_command(input, app_settings) {
         println!("{response}");
         if response == commands::EXIT_MESSAGE {
             audio::play_blocking(audio::SoundEvent::Off);
