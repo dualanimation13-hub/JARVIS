@@ -79,6 +79,11 @@ pub fn run(
     let listen_flag_worker = std::sync::Arc::clone(&always_listen);
     let listen_flag_ui = std::sync::Arc::clone(&always_listen);
 
+    let require_wake =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(settings.require_wake_word));
+    let wake_flag_worker = std::sync::Arc::clone(&require_wake);
+    let wake_flag_ui = std::sync::Arc::clone(&require_wake);
+
     let rt_handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         worker_loop(
@@ -89,6 +94,7 @@ pub fn run(
             settings,
             conversation,
             listen_flag_worker,
+            wake_flag_worker,
         );
     });
 
@@ -113,6 +119,7 @@ pub fn run(
                 started_at: Instant::now(),
                 switch_flag,
                 listen_flag: listen_flag_ui,
+                wake_flag: wake_flag_ui,
             }))
         }),
     )
@@ -135,6 +142,7 @@ fn setup_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker_loop(
     handle: tokio::runtime::Handle,
     cmd_rx: Receiver<WorkerCmd>,
@@ -143,6 +151,7 @@ fn worker_loop(
     settings: Settings,
     mut conversation: Conversation,
     always_listen: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    require_wake: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     loop {
         let user_text = match cmd_rx.try_recv() {
@@ -150,7 +159,8 @@ fn worker_loop(
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {
                 if always_listen.load(std::sync::atomic::Ordering::Relaxed) {
-                    match listen_and_recognize(&handle, &evt_tx, cfg.as_ref(), &settings) {
+                    let wake = require_wake.load(std::sync::atomic::Ordering::Relaxed);
+                    match listen_and_recognize(&handle, &evt_tx, cfg.as_ref(), &settings, wake) {
                         Some(text) if !text.is_empty() => text,
                         _ => continue,
                     }
@@ -206,6 +216,7 @@ fn listen_and_recognize(
     evt_tx: &Sender<WorkerEvent>,
     cfg: Option<&Config>,
     settings: &Settings,
+    require_wake: bool,
 ) -> Option<String> {
     let _ = evt_tx.send(WorkerEvent::State(UiState::Listening));
     let wav = match voice::record_utterance(settings.vad_threshold) {
@@ -226,6 +237,11 @@ fn listen_and_recognize(
             return None;
         }
     };
+
+    if !require_wake {
+        let _ = evt_tx.send(WorkerEvent::UserTranscript(text.clone()));
+        return Some(text);
+    }
 
     let command = voice::match_wake_word(&text)?;
     let _ = evt_tx.send(WorkerEvent::UserTranscript(text));
@@ -249,6 +265,7 @@ struct JarvisApp {
     started_at: Instant,
     switch_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     listen_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JarvisApp {
@@ -377,6 +394,15 @@ impl eframe::App for JarvisApp {
                             self.switch_flag
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+
+                        let mut wake = self.wake_flag.load(std::sync::atomic::Ordering::Relaxed);
+                        if ui
+                            .checkbox(&mut wake, RichText::new("Wake-word").color(TEXT_MUTED).size(11.5))
+                            .changed()
+                        {
+                            self.wake_flag
+                                .store(wake, std::sync::atomic::Ordering::Relaxed);
                         }
                     });
                 });

@@ -140,8 +140,13 @@ async fn run_voice_loop(
             }
         };
 
-        let Some(command_text) = voice::match_wake_word(&text) else {
-            continue;
+        let command_text = if app_settings.require_wake_word {
+            let Some(rest) = voice::match_wake_word(&text) else {
+                continue;
+            };
+            rest
+        } else {
+            text.clone()
         };
 
         println!("Вы: {text}");
