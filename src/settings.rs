@@ -70,4 +70,10 @@ impl Settings {
             }
         }
     }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let json = serde_json::to_string_pretty(self)?;
+        fs::write(SETTINGS_FILE, json)?;
+        Ok(())
+    }
 }

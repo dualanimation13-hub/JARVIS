@@ -52,6 +52,7 @@ enum WorkerEvent {
 
 enum WorkerCmd {
     Text(String),
+    UpdateSettings(Settings),
 }
 
 pub fn run(
@@ -83,6 +84,8 @@ pub fn run(
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(settings.require_wake_word));
     let wake_flag_worker = std::sync::Arc::clone(&require_wake);
     let wake_flag_ui = std::sync::Arc::clone(&require_wake);
+
+    let draft_settings = settings.clone();
 
     let rt_handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
@@ -120,6 +123,8 @@ pub fn run(
                 switch_flag,
                 listen_flag: listen_flag_ui,
                 wake_flag: wake_flag_ui,
+                show_settings: false,
+                settings_draft: draft_settings,
             }))
         }),
     )
@@ -148,7 +153,7 @@ fn worker_loop(
     cmd_rx: Receiver<WorkerCmd>,
     evt_tx: Sender<WorkerEvent>,
     cfg: Option<Config>,
-    settings: Settings,
+    mut settings: Settings,
     mut conversation: Conversation,
     always_listen: std::sync::Arc<std::sync::atomic::AtomicBool>,
     require_wake: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -156,6 +161,14 @@ fn worker_loop(
     loop {
         let user_text = match cmd_rx.try_recv() {
             Ok(WorkerCmd::Text(t)) => t,
+            Ok(WorkerCmd::UpdateSettings(new_settings)) => {
+                require_wake.store(
+                    new_settings.require_wake_word,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                settings = new_settings;
+                continue;
+            }
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {
                 if always_listen.load(std::sync::atomic::Ordering::Relaxed) {
@@ -266,6 +279,8 @@ struct JarvisApp {
     switch_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     listen_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     wake_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    show_settings: bool,
+    settings_draft: Settings,
 }
 
 impl JarvisApp {
@@ -396,6 +411,13 @@ impl eframe::App for JarvisApp {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
 
+                        if ui
+                            .button(RichText::new("Настройки").color(TEXT_MUTED).size(12.0))
+                            .clicked()
+                        {
+                            self.show_settings = !self.show_settings;
+                        }
+
                         let mut wake = self.wake_flag.load(std::sync::atomic::Ordering::Relaxed);
                         if ui
                             .checkbox(&mut wake, RichText::new("Wake-word").color(TEXT_MUTED).size(11.5))
@@ -403,10 +425,72 @@ impl eframe::App for JarvisApp {
                         {
                             self.wake_flag
                                 .store(wake, std::sync::atomic::Ordering::Relaxed);
+                            self.settings_draft.require_wake_word = wake;
                         }
                     });
                 });
             });
+
+        if self.show_settings {
+            let mut open = self.show_settings;
+            egui::Window::new("Настройки (jarvis.json)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(360.0)
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("Город погоды:").color(TEXT_MUTED).size(12.0));
+                    ui.text_edit_singleline(&mut self.settings_draft.weather_city);
+                    ui.add_space(4.0);
+
+                    ui.label(RichText::new("URL Gismeteo:").color(TEXT_MUTED).size(12.0));
+                    ui.text_edit_singleline(&mut self.settings_draft.weather_url);
+                    ui.add_space(6.0);
+
+                    ui.add(
+                        egui::Slider::new(&mut self.settings_draft.vad_threshold, 0.005..=0.080)
+                            .text("Порог VAD"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.settings_draft.history_limit, 0..=50)
+                            .text("Память диалога"),
+                    );
+                    ui.checkbox(&mut self.settings_draft.tts_enabled, "Озвучка ответов (TTS)");
+                    ui.checkbox(
+                        &mut self.settings_draft.require_wake_word,
+                        "Требовать wake-word «Джарвис»",
+                    );
+                    ui.add_space(8.0);
+
+                    if ui
+                        .button(RichText::new("Сохранить").color(ACCENT).strong())
+                        .clicked()
+                    {
+                        match self.settings_draft.save() {
+                            Ok(()) => {
+                                self.wake_flag.store(
+                                    self.settings_draft.require_wake_word,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                let _ = self
+                                    .cmd_tx
+                                    .send(WorkerCmd::UpdateSettings(self.settings_draft.clone()));
+                                self.messages.push(ChatMessage {
+                                    role: Role::System,
+                                    text: "Настройки сохранены в jarvis.json.".to_string(),
+                                });
+                            }
+                            Err(err) => {
+                                self.messages.push(ChatMessage {
+                                    role: Role::System,
+                                    text: format!("Не удалось сохранить jarvis.json: {err}"),
+                                });
+                            }
+                        }
+                    }
+                });
+            self.show_settings = open;
+        }
 
         // Bottom input bar
         egui::TopBottomPanel::bottom("input_bar")

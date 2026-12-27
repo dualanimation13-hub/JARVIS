@@ -16,7 +16,7 @@ use crate::config::Config;
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const PRE_ROLL_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
 const MIN_UTTERANCE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000;
-const SILENCE_TIMEOUT: Duration = Duration::from_millis(900);
+const SILENCE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_RECORD_DURATION: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

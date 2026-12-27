@@ -61,6 +61,28 @@ pub fn handle_command(input: &str, settings: &Settings) -> Option<String> {
         return Some(cmd_close_browser());
     }
 
+    if let Some(target) = strip_any_prefix(
+        command,
+        &["закрой ", "закрыть ", "выключи ", "убей "],
+    ) {
+        return Some(cmd_close(target, settings));
+    }
+
+    if matches_any(
+        &lower,
+        &[
+            "игровой режим",
+            "режим игры",
+            "гейм мод",
+            "включи игровой режим",
+            "запусти игровой режим",
+            "погнали играть",
+            "пора играть",
+        ],
+    ) {
+        return Some(cmd_game_mode());
+    }
+
     if let Some(site_name) = strip_any_prefix(
         command,
         &[
@@ -588,6 +610,146 @@ fn cmd_close_browser() -> String {
     "Закрытие браузера не поддерживается на этой ОС.".to_string()
 }
 
+fn cmd_close(target: &str, settings: &Settings) -> String {
+    let trimmed = target.trim();
+    let normalized = trimmed.to_lowercase();
+
+    if let Some(app) = settings
+        .custom_apps
+        .iter()
+        .find(|a| a.aliases.iter().any(|al| al.to_lowercase() == normalized))
+    {
+        #[cfg(target_os = "linux")]
+        return close_process(trimmed, &app.linux_cmd);
+        #[cfg(target_os = "windows")]
+        return close_process(trimmed, &app.windows_cmd);
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = app;
+            return "Закрытие приложений не поддерживается на этой ОС.".to_string();
+        }
+    }
+
+    if let Some(app) = apps::find_app(trimmed) {
+        #[cfg(target_os = "linux")]
+        return close_process(trimmed, app.linux_cmd);
+        #[cfg(target_os = "windows")]
+        return close_process(trimmed, app.windows_cmd);
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = app;
+            return "Закрытие приложений не поддерживается на этой ОС.".to_string();
+        }
+    }
+
+    let is_known_site = settings
+        .custom_sites
+        .iter()
+        .any(|s| s.names.iter().any(|n| n.to_lowercase() == normalized))
+        || sites::find_url(trimmed).is_some();
+
+    if is_known_site {
+        audio::play(SoundEvent::NotFound);
+        return format!(
+            "Не могу закрыть отдельную вкладку сайта «{trimmed}» без расширения — скажи «закрой браузер», если нужно закрыть всё."
+        );
+    }
+
+    close_process(trimmed, &normalized)
+}
+
+#[cfg(target_os = "linux")]
+fn close_process(label: &str, cmd_name: &str) -> String {
+    let exact = Command::new("pkill").args(["-x", cmd_name]).status();
+    if exact.is_ok_and(|s| s.success()) {
+        audio::play(SoundEvent::Ok);
+        return format!("Закрыл {label}.");
+    }
+
+    match Command::new("pkill").args(["-f", cmd_name]).status() {
+        Ok(s) if s.success() => {
+            audio::play(SoundEvent::Ok);
+            format!("Закрыл {label}.")
+        }
+        Ok(_) => {
+            audio::play(SoundEvent::NotFound);
+            format!("{label} сейчас не запущен.")
+        }
+        Err(e) => format!("Не удалось закрыть {label}: {e}"),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn close_process(label: &str, cmd_name: &str) -> String {
+    let image = if cmd_name.to_lowercase().ends_with(".exe") {
+        cmd_name.to_string()
+    } else {
+        format!("{cmd_name}.exe")
+    };
+    match Command::new("taskkill")
+        .args(["/IM", &image, "/F"])
+        .status()
+    {
+        Ok(s) if s.success() => {
+            audio::play(SoundEvent::Ok);
+            format!("Закрыл {label}.")
+        }
+        Ok(_) => {
+            audio::play(SoundEvent::NotFound);
+            format!("{label} сейчас не запущен.")
+        }
+        Err(e) => format!("Не удалось закрыть {label}: {e}"),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn close_process(_label: &str, _cmd_name: &str) -> String {
+    "Закрытие приложений не поддерживается на этой ОС.".to_string()
+}
+
+fn cmd_game_mode() -> String {
+    audio::play(SoundEvent::GameMode);
+    let _ = set_volume(80);
+
+    let mut launched = Vec::new();
+    for name in ["steam", "discord"] {
+        if let Some(app) = apps::find_app(name) {
+            #[cfg(target_os = "linux")]
+            let ok = Command::new(app.linux_cmd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok();
+            #[cfg(target_os = "windows")]
+            let ok = Command::new(app.windows_cmd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok();
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            let ok = {
+                let _ = app;
+                false
+            };
+
+            if ok {
+                launched.push(name);
+            }
+        }
+    }
+
+    if launched.is_empty() {
+        "Игровой режим активирован: громкость 80%.".to_string()
+    } else {
+        format!(
+            "Игровой режим активирован: запускаю {}, громкость 80%.",
+            launched.join(" и ")
+        )
+    }
+}
+
 fn cmd_search(query: &str) -> String {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -868,29 +1030,36 @@ fn cmd_weather(settings: &Settings) -> String {
     let city = settings.weather_city.as_str();
     const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-    let result = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(async {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .user_agent(USER_AGENT)
-                .build()?;
-            let response = client.get(url).send().await?;
-            let status = response.status();
-            let html = response.text().await?;
-            if !status.is_success() {
-                anyhow::bail!("HTTP {status}");
-            }
+    let fut = async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .user_agent(USER_AGENT)
+            .build()?;
+        let response = client.get(url).send().await?;
+        let status = response.status();
+        let html = response.text().await?;
+        if !status.is_success() {
+            anyhow::bail!("HTTP {status}");
+        }
 
-            let (temp, desc) = parse_gismeteo(&html)
-                .ok_or_else(|| anyhow::anyhow!("не удалось распознать структуру страницы"))?;
+        let (temp, desc) = parse_gismeteo(&html)
+            .ok_or_else(|| anyhow::anyhow!("не удалось распознать структуру страницы"))?;
 
-            let output = match desc {
-                Some(d) => format!("{city}: {temp}°C, {d}"),
-                None => format!("{city}: {temp}°C"),
-            };
-            Ok::<String, anyhow::Error>(output)
-        })
-    });
+        let output = match desc {
+            Some(d) => format!("{city}: {temp}°C, {d}"),
+            None => format!("{city}: {temp}°C"),
+        };
+        Ok::<String, anyhow::Error>(output)
+    };
+
+    let result = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(fut)),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(anyhow::Error::from)
+            .and_then(|rt| rt.block_on(fut)),
+    };
 
     match result {
         Ok(weather) => weather,

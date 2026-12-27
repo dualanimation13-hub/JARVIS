@@ -143,6 +143,98 @@ const SITES: &[Site] = &[
         names: &["youtube music", "yt music", "ютуб музыка", "ютюб музыка"],
         url: "https://music.youtube.com",
     },
+    Site {
+        names: &["deepseek", "дипсик"],
+        url: "https://chat.deepseek.com",
+    },
+    Site {
+        names: &["claude", "клод"],
+        url: "https://claude.ai",
+    },
+    Site {
+        names: &["perplexity", "перплексити"],
+        url: "https://www.perplexity.ai",
+    },
+    Site {
+        names: &["routerai", "роутер аи", "роутераи"],
+        url: "https://routerai.ru",
+    },
+    Site {
+        names: &["fish audio", "фиш аудио"],
+        url: "https://fish.audio",
+    },
+    Site {
+        names: &["huggingface", "хаггинг фейс", "хаггингфейс"],
+        url: "https://huggingface.co",
+    },
+    Site {
+        names: &["gitlab", "гитлаб"],
+        url: "https://gitlab.com",
+    },
+    Site {
+        names: &["ozon", "озон"],
+        url: "https://www.ozon.ru",
+    },
+    Site {
+        names: &["wildberries", "вб", "вайлдберриз", "вайлдбериз"],
+        url: "https://www.wildberries.ru",
+    },
+    Site {
+        names: &["avito", "авито"],
+        url: "https://www.avito.ru",
+    },
+    Site {
+        names: &["dns", "днс"],
+        url: "https://www.dns-shop.ru",
+    },
+    Site {
+        names: &["яндекс музыка", "yandex music"],
+        url: "https://music.yandex.ru",
+    },
+    Site {
+        names: &["soundcloud", "саундклауд"],
+        url: "https://soundcloud.com",
+    },
+    Site {
+        names: &["netflix", "нетфликс"],
+        url: "https://www.netflix.com",
+    },
+    Site {
+        names: &["rutube", "рутуб"],
+        url: "https://rutube.ru",
+    },
+    Site {
+        names: &["pikabu", "пикабу"],
+        url: "https://pikabu.ru",
+    },
+    Site {
+        names: &["dtf", "дтф"],
+        url: "https://dtf.ru",
+    },
+    Site {
+        names: &["2gis", "2гис", "дубльгис"],
+        url: "https://2gis.ru",
+    },
+    Site {
+        names: &["speedtest", "спидтест", "скорость интернета"],
+        url: "https://www.speedtest.net",
+    },
+    Site {
+        names: &["miro", "миро"],
+        url: "https://miro.com",
+    },
+    Site {
+        names: &["canva", "канва"],
+        url: "https://www.canva.com",
+    },
+    Site {
+        names: &["crates.io", "крейтс"],
+        url: "https://crates.io",
+    },
+    Site {
+        names: &["docs.rs", "докс"],
+        url: "https://docs.rs",
+    },
 ];
 
 pub fn find_url(query: &str) -> Option<&'static str> {
