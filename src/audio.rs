@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::process::Command;
 use std::thread;
@@ -37,12 +37,29 @@ pub fn play_blocking(event: SoundEvent) {
         return;
     };
 
-    let path = Path::new("phrases").join(filename);
-    if !path.is_file() {
+    let Some(path) = resolve_phrase_path(filename) else {
         return;
-    }
+    };
 
     play_file(&path);
+}
+
+fn resolve_phrase_path(filename: &str) -> Option<PathBuf> {
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(dir) = exe_path.parent()
+    {
+        let candidate = dir.join("phrases").join(filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let relative = Path::new("phrases").join(filename);
+    if relative.is_file() {
+        Some(relative)
+    } else {
+        None
+    }
 }
 
 fn pick_file(event: SoundEvent) -> Option<&'static str> {
@@ -81,10 +98,17 @@ fn play_file(path: &Path) {
 
 #[cfg(target_os = "windows")]
 fn play_file(path: &Path) {
-    let escaped = path.to_string_lossy().replace('\'', "''");
-    let script = format!("(New-Object Media.SoundPlayer '{escaped}').PlaySync()");
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let clean = abs.to_string_lossy();
+    let clean = clean.strip_prefix(r"\\?\").unwrap_or(&clean);
+    let escaped = clean.replace('\'', "''");
+    let script = format!("(New-Object System.Media.SoundPlayer '{escaped}').PlaySync()");
     let _ = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .status();
 }
 

@@ -1,9 +1,11 @@
 #[cfg(target_os = "linux")]
 use std::io::Write;
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
+use std::process::Command;
 #[cfg(target_os = "linux")]
 use std::sync::Once;
 use std::thread;
@@ -77,6 +79,47 @@ fn speak_blocking(text: &str) {
     });
 }
 
+#[cfg(target_os = "windows")]
+fn speak_blocking(text: &str) {
+    let provider = std::env::var("TTS_PROVIDER")
+        .ok()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "auto".to_string());
+
+    match provider.as_str() {
+        "off" | "none" | "disabled" => return,
+        "fish" | "fish_audio" | "fish-audio" => {
+            if try_fish_audio(text) {
+                return;
+            }
+        }
+        "system" => {
+            try_windows_sapi(text);
+            return;
+        }
+        _ => {
+            if try_fish_audio(text) {
+                return;
+            }
+        }
+    }
+
+    try_windows_sapi(text);
+}
+
+#[cfg(target_os = "windows")]
+fn try_windows_sapi(text: &str) {
+    let escaped = text.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Speech; \
+         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+         $s.Speak('{escaped}')"
+    );
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .status();
+}
+
 #[cfg(target_os = "linux")]
 fn try_system_tts(text: &str) -> bool {
     let attempts: &[(&str, &[&str])] = &[
@@ -95,7 +138,7 @@ fn try_system_tts(text: &str) -> bool {
     false
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn try_fish_audio(text: &str) -> bool {
     let Ok(api_key) = std::env::var("FISH_AUDIO_API_KEY") else {
         return false;
@@ -116,9 +159,16 @@ fn try_fish_audio(text: &str) -> bool {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "s3-pro-free".to_string());
 
+    // Windows plays WAV natively via Media.SoundPlayer without external codecs
+    let format = if cfg!(target_os = "windows") {
+        "wav"
+    } else {
+        "mp3"
+    };
+
     let mut body = serde_json::json!({
         "text": text,
-        "format": "mp3",
+        "format": format,
     });
     if let Some(ref vid) = voice_id {
         body["reference_id"] = serde_json::json!(vid);
@@ -160,7 +210,7 @@ fn try_fish_audio(text: &str) -> bool {
         return false;
     }
 
-    let tmp_path = temp_audio_path("mp3");
+    let tmp_path = temp_audio_path(format);
     if std::fs::write(&tmp_path, &audio_bytes).is_err() {
         return false;
     }
@@ -302,7 +352,7 @@ fn try_edge_tts(text: &str) -> bool {
     played
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn temp_audio_path(ext: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "jarvis_tts_{}_{}.{ext}",
@@ -365,16 +415,13 @@ fn play_audio_file(path: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn speak_blocking(text: &str) {
-    let escaped = text.replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Speech; \
-         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Speak('{escaped}')"
-    );
-    let _ = Command::new("powershell")
+fn play_audio_file(path: &str) -> bool {
+    let escaped = path.replace('\'', "''");
+    let script = format!("(New-Object Media.SoundPlayer '{escaped}').PlaySync()");
+    Command::new("powershell")
         .args(["-NoProfile", "-Command", &script])
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
